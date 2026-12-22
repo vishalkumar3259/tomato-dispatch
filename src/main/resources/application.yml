@@ -1,0 +1,22 @@
+server:
+  port: ${PORT:8080}
+spring:
+  config:
+    import: optional:file:.env[.properties]
+  datasource:
+    url: ${DB_URL}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379}
+springdoc:
+  swagger-ui:
+    path: /docs
+app:
+  jwt-secret: ${JWT_SECRET:dev-only-change-me-dev-only-change-me}
+  webhook-secret: ${WEBHOOK_SECRET:whsec_aiopen_r2_test}
+  eval-enabled: ${EVAL_MODE:false}
+  gemini-api-key: ${GEMINI_API_KEY:}
