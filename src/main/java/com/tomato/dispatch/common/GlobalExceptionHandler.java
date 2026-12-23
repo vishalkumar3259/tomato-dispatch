@@ -15,6 +15,7 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiError> handleApiException(ApiException ex) {
+
         return ResponseEntity.status(ex.getStatus())
                 .body(ApiError.of(ex.getCode(), ex.getMessage()));
     }
