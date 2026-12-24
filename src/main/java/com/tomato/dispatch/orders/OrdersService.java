@@ -2,6 +2,7 @@ package com.tomato.dispatch.orders;
 
 import com.tomato.dispatch.common.ApiException;
 import com.tomato.dispatch.orders.dto.CreateOrderRequest;
+import com.tomato.dispatch.orders.dto.OrderEventResponse;
 import com.tomato.dispatch.orders.dto.OrderResponse;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -11,6 +12,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -249,4 +251,74 @@ public class OrdersService {
 
     private record IdemRecord(String requestHash, UUID orderId) {}
     private record LatLng(double lat, double lng) {}
+
+    public record OrderSummary(
+            UUID id,
+            UUID customerId,
+            UUID restaurantId,
+            UUID riderId,
+            String status,
+            String paymentStatus,
+            java.math.BigDecimal total,
+            double deliveryLat,
+            double deliveryLng,
+            OffsetDateTime createdAt,
+            OffsetDateTime updatedAt
+    ) {}
+
+    public OrderSummary getOrderForActor(UUID orderId, UUID actorId, boolean isAdmin, boolean isRider) {
+        OrderSummary order = jdbcClient.sql("""
+      SELECT id, customer_id, restaurant_id, rider_id, status, payment_status,
+             total, delivery_lat, delivery_lng, created_at, updated_at
+      FROM orders
+      WHERE id = :id
+      """)
+                .param("id", orderId)
+                .query((rs, rowNum) -> new OrderSummary(
+                        rs.getObject("id", UUID.class),
+                        rs.getObject("customer_id", UUID.class),
+                        rs.getObject("restaurant_id", UUID.class),
+                        rs.getObject("rider_id", UUID.class),
+                        rs.getString("status"),
+                        rs.getString("payment_status"),
+                        rs.getBigDecimal("total"),
+                        rs.getDouble("delivery_lat"),
+                        rs.getDouble("delivery_lng"),
+                        rs.getObject("created_at", OffsetDateTime.class),
+                        rs.getObject("updated_at", OffsetDateTime.class)
+                ))
+                .optional()
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "ORDER_NOT_FOUND", "Order not found"));
+
+        boolean allowed = isAdmin
+                || actorId.equals(order.customerId())
+                || (isRider && actorId.equals(order.riderId()));
+
+        if (!allowed) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Not allowed to view this order");
+        }
+        return order;
+    }
+
+    public java.util.List<OrderEventResponse> getOrderEvents(
+            UUID orderId, UUID actorId, boolean isAdmin, boolean isRider
+    ) {
+        getOrderForActor(orderId, actorId, isAdmin, isRider);
+
+        return jdbcClient.sql("""
+      SELECT id, order_id, type, data::text AS data, created_at
+      FROM order_events
+      WHERE order_id = :orderId
+      ORDER BY id ASC
+      """)
+                .param("orderId", orderId)
+                .query((rs, rowNum) -> new OrderEventResponse(
+                        rs.getLong("id"),
+                        rs.getObject("order_id", UUID.class),
+                        rs.getString("type"),
+                        rs.getString("data"),
+                        rs.getObject("created_at", OffsetDateTime.class)
+                ))
+                .list();
+    }
 }

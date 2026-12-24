@@ -2,10 +2,12 @@ package com.tomato.dispatch.orders;
 
 import com.tomato.dispatch.common.ApiException;
 import com.tomato.dispatch.orders.dto.CreateOrderRequest;
+import com.tomato.dispatch.orders.dto.OrderEventResponse;
 import com.tomato.dispatch.orders.dto.OrderResponse;
 import jakarta.validation.Valid;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -55,5 +57,25 @@ public class OrdersController {
         UUID callerId = UUID.fromString(subject);
         String role = jwt.getClaimAsString("role");
         return ordersService.getOrder(id, callerId, role);
+    }
+
+//    @GetMapping("/{id}")
+//    public OrdersService.OrderSummary getOrder(@PathVariable UUID id, Authentication auth) {
+//        UUID actorId = UUID.fromString(auth.getName());
+//        boolean isAdmin = hasRole(auth, "ROLE_ADMIN");
+//        boolean isRider = hasRole(auth, "ROLE_RIDER");
+//        return ordersService.getOrderForActor(id, actorId, isAdmin, isRider);
+//    }
+
+    @GetMapping("/{id}/events")
+    public java.util.List<OrderEventResponse> getOrderEvents(@PathVariable UUID id, Authentication auth) {
+        UUID actorId = UUID.fromString(auth.getName());
+        boolean isAdmin = hasRole(auth, "ROLE_ADMIN");
+        boolean isRider = hasRole(auth, "ROLE_RIDER");
+        return ordersService.getOrderEvents(id, actorId, isAdmin, isRider);
+    }
+
+    private boolean hasRole(Authentication auth, String role) {
+        return auth.getAuthorities().stream().anyMatch(a -> role.equals(a.getAuthority()));
     }
 }
