@@ -120,6 +120,8 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 
@@ -183,5 +185,15 @@ public class GlobalExceptionHandler {
         log.error("Unhandled 500 error", ex);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .body(ApiError.of("INTERNAL_ERROR", "An unexpected error occurred"));
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ApiError> handleResponseStatus(ResponseStatusException ex) {
+        HttpStatusCode status = ex.getStatusCode();
+        String code = (status instanceof HttpStatus httpStatus) ? httpStatus.name() : "HTTP_" + status.value();
+        String message = ex.getReason() != null ? ex.getReason() : status.toString();
+        log.warn("HTTP status error [{}]: {}", status.value(), message);
+        return ResponseEntity.status(status)
+                .body(ApiError.of(code, message));
     }
 }
