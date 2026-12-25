@@ -42,7 +42,7 @@ public class OfferController {
 
         Map<String, Object> offer = rows.get(0);
         if (!"PENDING".equals(offer.get("status"))) {
-            return ResponseEntity.badRequest().body(Map.of("error", "Offer is not PENDING"));
+            return ResponseEntity.status(409).body(Map.of("error", "Offer is not PENDING"));
         }
 
         UUID offerRiderId = (UUID) offer.get("rider_id");
@@ -52,17 +52,30 @@ public class OfferController {
 
         UUID orderId = (UUID) offer.get("order_id");
 
-        jdbc.update("""
+        int updatedOffers = jdbc.update("""
             UPDATE offers
             SET status = 'ACCEPTED', responded_at = NOW()
             WHERE id = ?
-            """, offerId);
+              AND rider_id = ?
+              AND status = 'PENDING'
+              AND expires_at > NOW()
+            """, offerId, riderId);
 
-        jdbc.update("""
+        if (updatedOffers == 0) {
+            return ResponseEntity.status(409)
+                    .body(Map.of("error", "Offer expired, already handled, or not assigned to rider"));
+        }
+
+        int updatedOrders = jdbc.update("""
             UPDATE orders
             SET rider_id = ?
             WHERE id = ?
+              AND rider_id IS NULL
             """, riderId, orderId);
+
+        if (updatedOrders == 0) {
+            throw new IllegalStateException("Order already assigned to another rider");
+        }
 
         jdbc.update("""
             UPDATE riders
