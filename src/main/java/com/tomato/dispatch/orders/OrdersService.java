@@ -321,4 +321,77 @@ public class OrdersService {
                 ))
                 .list();
     }
+
+    @Transactional
+    public OrderResponse transitionStatus(UUID orderId, UUID actorId, String role, String targetStatus) {
+        OrderResponse current = fetchOrderById(orderId);
+        String from = current.status();
+
+        boolean isAdmin = "ADMIN".equals(role);
+        boolean isRestaurant = "RESTAURANT".equals(role) && actorId.equals(current.restaurantId());
+        boolean isRider = "RIDER".equals(role) && current.riderId() != null && actorId.equals(current.riderId());
+
+        switch (targetStatus) {
+            case "ACCEPTED" -> {
+                if (!"PLACED".equals(from)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Order must be PLACED to accept");
+                }
+                if (!"PAID".equals(current.paymentStatus())) {
+                    throw new ApiException(HttpStatus.CONFLICT, "PAYMENT_REQUIRED", "Order cannot be accepted before payment");
+                }
+                if (!isRestaurant && !isAdmin) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Only restaurant or admin can accept");
+                }
+            }
+            case "READY" -> {
+                if (!"ACCEPTED".equals(from) || (!isRestaurant && !isAdmin)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Invalid READY transition");
+                }
+            }
+            case "PICKED_UP" -> {
+                if (!"READY".equals(from) || (!isRider && !isAdmin)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Invalid PICKED_UP transition");
+                }
+            }
+            case "DELIVERED" -> {
+                if (!"PICKED_UP".equals(from) || (!isRider && !isAdmin)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Invalid DELIVERED transition");
+                }
+            }
+            default -> throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_STATUS", "Unsupported order status");
+        }
+
+        jdbcClient.sql("""
+            UPDATE orders
+            SET status = :status, updated_at = NOW()
+            WHERE id = :id
+            """)
+                .param("status", targetStatus)
+                .param("id", orderId)
+                .update();
+
+        jdbcClient.sql("""
+            INSERT INTO order_events (order_id, type, data)
+            VALUES (:orderId, :type, CAST(:payload AS jsonb))
+            """)
+                .param("orderId", orderId)
+                .param("type", "ORDER_" + targetStatus)
+                .param("payload", toJson(java.util.Map.of("from", from, "to", targetStatus)))
+                .update();
+
+        if ("READY".equals(targetStatus)) {
+            jdbcClient.sql("""
+                INSERT INTO dispatch_jobs (order_id, status)
+                SELECT :orderId, 'QUEUED'
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM dispatch_jobs
+                    WHERE order_id = :orderId AND status IN ('QUEUED', 'RUNNING')
+                )
+                """)
+                    .param("orderId", orderId)
+                    .update();
+        }
+
+        return fetchOrderById(orderId);
+    }
 }

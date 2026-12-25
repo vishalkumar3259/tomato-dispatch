@@ -75,6 +75,26 @@ public class OrdersController {
         return ordersService.getOrderEvents(id, actorId, isAdmin, isRider);
     }
 
+    @PostMapping("/{id}/accept")
+    public OrderResponse acceptOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return ordersService.transitionStatus(id, UUID.fromString(jwt.getSubject()), jwt.getClaimAsString("role"), "ACCEPTED");
+    }
+
+    @PostMapping("/{id}/ready")
+    public OrderResponse readyOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return ordersService.transitionStatus(id, UUID.fromString(jwt.getSubject()), jwt.getClaimAsString("role"), "READY");
+    }
+
+    @PostMapping("/{id}/pickup")
+    public OrderResponse pickupOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return ordersService.transitionStatus(id, UUID.fromString(jwt.getSubject()), jwt.getClaimAsString("role"), "PICKED_UP");
+    }
+
+    @PostMapping("/{id}/deliver")
+    public OrderResponse deliverOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        return ordersService.transitionStatus(id, UUID.fromString(jwt.getSubject()), jwt.getClaimAsString("role"), "DELIVERED");
+    }
+
     private boolean hasRole(Authentication auth, String role) {
         return auth.getAuthorities().stream().anyMatch(a -> role.equals(a.getAuthority()));
     }
