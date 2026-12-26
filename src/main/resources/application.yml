@@ -8,7 +8,19 @@ spring:
     username: ${DB_USER}
     password: ${DB_PASSWORD}
     hikari:
-      maximum-pool-size: 10
+      pool-name: DispatchHikariPool
+      maximum-pool-size: 5
+      minimum-idle: 1
+      max-lifetime: 120000
+      idle-timeout: 45000
+      keepalive-time: 30000
+      connection-timeout: 10000
+      validation-timeout: 3000
+      initialization-fail-timeout: 15000
+      data-source-properties:
+        tcpKeepAlive: true
+        socketTimeout: 15
+        connectTimeout: 10
   data:
     redis:
       url: ${REDIS_URL:redis://localhost:6379}
@@ -17,6 +29,7 @@ spring:
 springdoc:
   swagger-ui:
     path: /docs
+    disable-swagger-default-url: true
 app:
   jwt-secret: ${JWT_SECRET:dev-only-change-me-dev-only-change-me}
   webhook-secret: ${WEBHOOK_SECRET:whsec_aiopen_r2_test}

@@ -18,6 +18,8 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.http.MediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 @RestController
 @RequestMapping("/api/orders")
@@ -93,6 +95,31 @@ public class OrdersController {
     @PostMapping("/{id}/deliver")
     public OrderResponse deliverOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         return ordersService.transitionStatus(id, UUID.fromString(jwt.getSubject()), jwt.getClaimAsString("role"), "DELIVERED");
+    }
+
+    @GetMapping(value = "/{id}/track", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter trackOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
+        String subject = jwt.getSubject();
+        if (subject == null) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Missing token subject");
+        }
+        UUID callerId = UUID.fromString(subject);
+        String role = jwt.getClaimAsString("role");
+
+        OrderResponse order = ordersService.getOrder(id, callerId, role);
+
+        SseEmitter emitter = new SseEmitter(30_000L);
+        emitter.onTimeout(emitter::complete);
+        emitter.onError(ex -> emitter.completeWithError(ex));
+
+        try {
+            emitter.send(SseEmitter.event()
+                    .name("order-status")
+                    .data(order));
+        } catch (Exception ex) {
+            emitter.completeWithError(ex);
+        }
+        return emitter;
     }
 
     private boolean hasRole(Authentication auth, String role) {
