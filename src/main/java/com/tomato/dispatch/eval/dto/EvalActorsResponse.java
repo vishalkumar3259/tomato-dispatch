@@ -1,21 +1,13 @@
 package com.tomato.dispatch.eval.dto;
 
-import com.tomato.dispatch.auth.Role;
 import java.util.List;
 import java.util.UUID;
 
 public record EvalActorsResponse(
-        List<CreatedActor> riders,
-        List<CreatedActor> restaurants,
-        List<CreatedActor> customers
+        List<RiderActor> riders,
+        List<SimpleActor> restaurants,
+        List<SimpleActor> customers
 ) {
-    public record CreatedActor(
-            UUID id,
-            String email,
-            String name,
-            Role role,
-            String token,
-            Double lat,
-            Double lng
-    ) {}
+    public record RiderActor(UUID id, String token, int capacity) {}
+    public record SimpleActor(UUID id, String token) {}
 }

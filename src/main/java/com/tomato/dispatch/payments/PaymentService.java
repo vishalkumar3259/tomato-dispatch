@@ -1,5 +1,6 @@
 package com.tomato.dispatch.payments;
 
+import com.tomato.dispatch.orders.OrderTrackingService;
 import com.tomato.dispatch.payments.dto.PaymentWebhookPayload;
 import java.math.BigDecimal;
 import java.util.Map;
@@ -20,15 +21,18 @@ public class PaymentService {
     private final HmacVerifier hmacVerifier;
     private final PaymentEventRepository paymentEvents;
     private final JsonMapper jsonMapper;
+    private final OrderTrackingService trackingService;
 
     public PaymentService(
             HmacVerifier hmacVerifier,
             PaymentEventRepository paymentEvents,
-            JsonMapper jsonMapper
+            JsonMapper jsonMapper,
+            OrderTrackingService trackingService
     ) {
         this.hmacVerifier = hmacVerifier;
         this.paymentEvents = paymentEvents;
         this.jsonMapper = jsonMapper;
+        this.trackingService = trackingService;
     }
 
     @Transactional
@@ -77,6 +81,7 @@ public class PaymentService {
         }
 
         paymentEvents.markOrderPaid(orderId);
+        trackingService.publishOrderUpdateAfterCommit(orderId);
         return Map.of("status", "paid", "order_id", orderId.toString());
     }
 }

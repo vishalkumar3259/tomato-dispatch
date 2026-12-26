@@ -2,6 +2,7 @@ package com.tomato.dispatch.riders;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.data.geo.Circle;
@@ -35,10 +36,15 @@ public class LocationStore {
     }
 
     public List<UUID> nearest(double lat, double lng, double radiusKm) {
-        GeoReference origin = GeoReference.fromCoordinate(new Point(lng, lat));
+        return nearest(lat, lng, radiusKm, 50);
+    }
+
+    public List<UUID> nearest(double lat, double lng, double radiusKm, int limit) {
+        GeoReference<String> origin = GeoReference.fromCoordinate(new Point(lng, lat));
         GeoSearchCommandArgs args = GeoSearchCommandArgs.newGeoSearchArgs()
                 .includeCoordinates()
-                .sortAscending();
+                .sortAscending()
+                .limit(limit);
 
         GeoResults<GeoLocation<String>> results = redis.opsForGeo()
                 .search(GEO_KEY, origin, new Distance(radiusKm, Metrics.KILOMETERS), args);
@@ -51,6 +57,17 @@ public class LocationStore {
                 .map(GeoLocation::getName)
                 .map(UUID::fromString)
                 .toList();
+    }
+
+    public Optional<Point> getLocation(UUID riderId) {
+        if (riderId == null) {
+            return Optional.empty();
+        }
+        List<Point> positions = redis.opsForGeo().position(GEO_KEY, riderId.toString());
+        if (positions == null || positions.isEmpty() || positions.get(0) == null) {
+            return Optional.empty();
+        }
+        return Optional.of(positions.get(0));
     }
 
     public Set<String> findStaleRiders(long cutoffMillis) {

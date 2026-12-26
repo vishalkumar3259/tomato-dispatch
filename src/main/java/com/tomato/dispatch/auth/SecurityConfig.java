@@ -44,6 +44,7 @@ public class SecurityConfig {
                 .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(
+                                "/", "/favicon.ico",
                                 "/health/**", "/docs", "/docs/**",
                                 "/swagger-ui/**", "/v3/api-docs/**",
                                 "/api/auth/**", "/api/payments/webhook", "/api/eval/**"

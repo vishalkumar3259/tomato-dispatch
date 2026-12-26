@@ -35,5 +35,6 @@ app:
   webhook-secret: ${WEBHOOK_SECRET:whsec_aiopen_r2_test}
   eval-enabled: ${EVAL_MODE:false}
   gemini-api-key: ${GEMINI_API_KEY:}
+  gemini-model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
   admin-email: ${ADMIN_EMAIL:}
   admin-password: ${ADMIN_PASSWORD:}

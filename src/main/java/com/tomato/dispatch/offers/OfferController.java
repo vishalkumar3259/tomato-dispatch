@@ -1,5 +1,8 @@
 package com.tomato.dispatch.offers;
 
+import com.tomato.dispatch.common.ApiError;
+import com.tomato.dispatch.common.ApiException;
+import com.tomato.dispatch.orders.OrderTrackingService;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -17,9 +20,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class OfferController {
 
     private final JdbcTemplate jdbc;
+    private final OrderTrackingService trackingService;
 
-    public OfferController(JdbcTemplate jdbc) {
+    public OfferController(JdbcTemplate jdbc, OrderTrackingService trackingService) {
         this.jdbc = jdbc;
+        this.trackingService = trackingService;
     }
 
     @GetMapping("/api/riders/{riderId}/offers")
@@ -30,7 +35,7 @@ public class OfferController {
         UUID callerId = UUID.fromString(auth.getName());
         if (!callerId.equals(riderId)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", "Cannot view offers for another rider"));
+                    .body(ApiError.of("FORBIDDEN", "Cannot view offers for another rider"));
         }
 
         List<Map<String, Object>> offers = jdbc.query(
@@ -72,7 +77,7 @@ public class OfferController {
         UUID callerId = UUID.fromString(auth.getName());
         if (!callerId.equals(riderId)) {
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
-                    .body(Map.of("error", "Rider token does not match path riderId"));
+                    .body(ApiError.of("FORBIDDEN", "Rider token does not match path riderId"));
         }
         return acceptOffer(riderId, offerId);
     }
@@ -87,23 +92,22 @@ public class OfferController {
                 offerId
         );
         if (rows.isEmpty()) {
-            return ResponseEntity.notFound().build();
+            throw new ApiException(HttpStatus.NOT_FOUND, "OFFER_NOT_FOUND", "Offer not found");
         }
 
         Map<String, Object> offer = rows.get(0);
-        if (!"PENDING".equals(offer.get("status"))) {
-            return ResponseEntity.status(409)
-                    .body(Map.of("error", "Offer is not PENDING"));
-        }
-
         UUID offerRiderId = (UUID) offer.get("rider_id");
         if (!riderId.equals(offerRiderId)) {
-            return ResponseEntity.status(403)
-                    .body(Map.of("error", "Offer belongs to another rider"));
+            throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Offer belongs to another rider");
+        }
+
+        if (!"PENDING".equals(offer.get("status"))) {
+            throw new ApiException(HttpStatus.CONFLICT, "OFFER_NOT_PENDING", "Offer is not PENDING");
         }
 
         UUID orderId = (UUID) offer.get("order_id");
 
+        // 1. Atomic offer transition guarded by status and 30s expiry
         int updatedOffers = jdbc.update(
                 """
                 UPDATE offers
@@ -114,37 +118,57 @@ public class OfferController {
                 riderId
         );
         if (updatedOffers == 0) {
-            return ResponseEntity.status(409)
-                    .body(Map.of("error", "Offer expired, already handled, or not assigned to rider"));
+            throw new ApiException(HttpStatus.CONFLICT, "OFFER_EXPIRED",
+                    "Offer expired, already handled, or not assigned to rider");
         }
 
+        // 2. Atomic order assignment guard (prevents double assignment)
         int updatedOrders = jdbc.update(
                 """
                 UPDATE orders
-                SET rider_id = ?
-                WHERE id = ? AND rider_id IS NULL
+                SET rider_id = ?, updated_at = NOW()
+                WHERE id = ? AND rider_id IS NULL AND status NOT IN ('CANCELLED', 'DELIVERED')
                 """,
                 riderId,
                 orderId
         );
         if (updatedOrders == 0) {
-            throw new IllegalStateException("Order already assigned to another rider");
+            throw new ApiException(HttpStatus.CONFLICT, "ORDER_ALREADY_ASSIGNED",
+                    "Order already assigned to another rider or no longer assignable");
         }
 
-        jdbc.update(
+        // 3. Atomic rider capacity guard (prevents capacity overflow, returns 409 never 500)
+        int updatedRiders = jdbc.update(
                 """
                 UPDATE riders
                 SET active_load = COALESCE(active_load, 0) + 1
-                WHERE id = ?
+                WHERE id = ? AND COALESCE(active_load, 0) < capacity
                 """,
                 riderId
         );
+        if (updatedRiders == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "RIDER_AT_CAPACITY",
+                    "Rider has reached maximum concurrent delivery capacity");
+        }
+
+        // 4. Record audit event
+        jdbc.update(
+                """
+                INSERT INTO order_events (order_id, type, data)
+                VALUES (?, 'OFFER_ACCEPTED', jsonb_build_object('offer_id', ?::text, 'rider_id', ?::text, 'status', 'ACCEPTED'))
+                """,
+                orderId,
+                offerId.toString(),
+                riderId.toString()
+        );
+
+        trackingService.publishOrderUpdateAfterCommit(orderId);
 
         return ResponseEntity.ok(
                 Map.of(
-                        "offerId", offerId,
-                        "orderId", orderId,
-                        "riderId", riderId,
+                        "offer_id", offerId,
+                        "order_id", orderId,
+                        "rider_id", riderId,
                         "status", "ACCEPTED"
                 )
         );

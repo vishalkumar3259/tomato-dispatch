@@ -4,7 +4,9 @@ import com.tomato.dispatch.common.ApiException;
 import com.tomato.dispatch.orders.dto.CreateOrderRequest;
 import com.tomato.dispatch.orders.dto.OrderEventResponse;
 import com.tomato.dispatch.orders.dto.OrderResponse;
+import com.tomato.dispatch.orders.dto.UpdateOrderStatusRequest;
 import jakarta.validation.Valid;
+import java.util.Locale;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -26,9 +28,11 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 public class OrdersController {
 
     private final OrdersService ordersService;
+    private final OrderTrackingService trackingService;
 
-    public OrdersController(OrdersService ordersService) {
+    public OrdersController(OrdersService ordersService, OrderTrackingService trackingService) {
         this.ordersService = ordersService;
+        this.trackingService = trackingService;
     }
 
     @PostMapping
@@ -77,6 +81,26 @@ public class OrdersController {
         return ordersService.getOrderEvents(id, actorId, isAdmin, isRider);
     }
 
+    @PostMapping("/{id}/status")
+    public OrderResponse updateStatus(
+            @AuthenticationPrincipal Jwt jwt,
+            @PathVariable UUID id,
+            @Valid @RequestBody UpdateOrderStatusRequest request
+    ) {
+        String subject = jwt.getSubject();
+        if (subject == null) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", "Missing token subject");
+        }
+        String targetStatus = request.status().trim().toUpperCase(Locale.ROOT);
+        return ordersService.transitionStatus(
+                id,
+                UUID.fromString(subject),
+                jwt.getClaimAsString("role"),
+                targetStatus,
+                request.reason()
+        );
+    }
+
     @PostMapping("/{id}/accept")
     public OrderResponse acceptOrder(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id) {
         return ordersService.transitionStatus(id, UUID.fromString(jwt.getSubject()), jwt.getClaimAsString("role"), "ACCEPTED");
@@ -106,20 +130,10 @@ public class OrdersController {
         UUID callerId = UUID.fromString(subject);
         String role = jwt.getClaimAsString("role");
 
-        OrderResponse order = ordersService.getOrder(id, callerId, role);
+        // Enforce authorization before subscribing to SSE stream
+        ordersService.getOrder(id, callerId, role);
 
-        SseEmitter emitter = new SseEmitter(30_000L);
-        emitter.onTimeout(emitter::complete);
-        emitter.onError(ex -> emitter.completeWithError(ex));
-
-        try {
-            emitter.send(SseEmitter.event()
-                    .name("order-status")
-                    .data(order));
-        } catch (Exception ex) {
-            emitter.completeWithError(ex);
-        }
-        return emitter;
+        return trackingService.subscribe(id);
     }
 
     private boolean hasRole(Authentication auth, String role) {

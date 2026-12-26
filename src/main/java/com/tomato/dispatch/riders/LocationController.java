@@ -1,5 +1,6 @@
 package com.tomato.dispatch.riders;
 
+import com.tomato.dispatch.orders.OrderTrackingService;
 import com.tomato.dispatch.riders.dto.LocationPingRequest;
 import jakarta.validation.Valid;
 import java.time.Instant;
@@ -22,10 +23,16 @@ public class LocationController {
 
     private final LocationStore locationStore;
     private final RiderRepository riderRepository;
+    private final OrderTrackingService trackingService;
 
-    public LocationController(LocationStore locationStore, RiderRepository riderRepository) {
+    public LocationController(
+            LocationStore locationStore,
+            RiderRepository riderRepository,
+            OrderTrackingService trackingService
+    ) {
         this.locationStore = locationStore;
         this.riderRepository = riderRepository;
+        this.trackingService = trackingService;
     }
 
     @PostMapping("/{id}/location")
@@ -41,6 +48,7 @@ public class LocationController {
 
         Instant now = Instant.ofEpochMilli(nowMillis);
         riderRepository.touchOnlineIfThrottled(id, now, now.minusSeconds(30));
+        trackingService.publishRiderLocation(id, request.lat(), request.lng());
 
         return ResponseEntity.ok(Map.of(
                 "rider_id", id.toString(),

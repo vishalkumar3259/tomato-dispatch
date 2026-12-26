@@ -46,12 +46,38 @@ public class RiderRepository {
     }
 
     public int expirePendingOffersForRider(UUID riderId) {
-        return jdbc.sql("""
+        var expiredOrders = jdbc.sql("""
             UPDATE offers
             SET status = 'EXPIRED', responded_at = now()
             WHERE rider_id = :riderId AND status = 'PENDING'
+            RETURNING order_id
             """)
                 .param("riderId", riderId)
-                .update();
+                .query(UUID.class)
+                .list();
+
+        for (UUID orderId : expiredOrders) {
+            jdbc.sql("""
+                INSERT INTO dispatch_jobs (order_id, status)
+                SELECT :orderId, 'QUEUED'
+                WHERE EXISTS (
+                    SELECT 1 FROM orders
+                    WHERE id = :orderId
+                      AND rider_id IS NULL
+                      AND status NOT IN ('CANCELLED', 'DELIVERED')
+                )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM dispatch_jobs
+                    WHERE order_id = :orderId AND status IN ('QUEUED', 'RUNNING')
+                )
+                  AND NOT EXISTS (
+                    SELECT 1 FROM offers
+                    WHERE order_id = :orderId AND status IN ('PENDING', 'ACCEPTED')
+                )
+                """)
+                    .param("orderId", orderId)
+                    .update();
+        }
+        return expiredOrders.size();
     }
 }

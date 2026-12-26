@@ -30,10 +30,16 @@ public class OrdersService {
 
     private final JdbcClient jdbcClient;
     private final ObjectMapper objectMapper;
+    private final OrderTrackingService trackingService;
 
-    public OrdersService(JdbcClient jdbcClient, ObjectMapper objectMapper) {
+    public OrdersService(
+            JdbcClient jdbcClient,
+            ObjectMapper objectMapper,
+            OrderTrackingService trackingService
+    ) {
         this.jdbcClient = jdbcClient;
         this.objectMapper = objectMapper;
+        this.trackingService = trackingService;
     }
 
     @Transactional
@@ -324,51 +330,118 @@ public class OrdersService {
 
     @Transactional
     public OrderResponse transitionStatus(UUID orderId, UUID actorId, String role, String targetStatus) {
+        return transitionStatus(orderId, actorId, role, targetStatus, null);
+    }
+
+    @Transactional
+    public OrderResponse transitionStatus(
+            UUID orderId,
+            UUID actorId,
+            String role,
+            String targetStatus,
+            String reason
+    ) {
         OrderResponse current = fetchOrderById(orderId);
         String from = current.status();
 
         boolean isAdmin = "ADMIN".equals(role);
+        boolean isCustomer = "CUSTOMER".equals(role) && actorId.equals(current.customerId());
         boolean isRestaurant = "RESTAURANT".equals(role) && actorId.equals(current.restaurantId());
         boolean isRider = "RIDER".equals(role) && current.riderId() != null && actorId.equals(current.riderId());
 
+        String timestampColumn;
         switch (targetStatus) {
             case "ACCEPTED" -> {
                 if (!"PLACED".equals(from)) {
-                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Order must be PLACED to accept");
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION",
+                            "Cannot transition order from " + from + " to ACCEPTED");
                 }
                 if (!"PAID".equals(current.paymentStatus())) {
-                    throw new ApiException(HttpStatus.CONFLICT, "PAYMENT_REQUIRED", "Order cannot be accepted before payment");
+                    throw new ApiException(HttpStatus.CONFLICT, "PAYMENT_REQUIRED",
+                            "Order cannot be accepted before payment succeeds");
                 }
                 if (!isRestaurant && !isAdmin) {
-                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN", "Only restaurant or admin can accept");
+                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                            "Only restaurant owner or admin can accept order");
                 }
+                timestampColumn = "accepted_at";
             }
             case "READY" -> {
-                if (!"ACCEPTED".equals(from) || (!isRestaurant && !isAdmin)) {
-                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Invalid READY transition");
+                if (!"ACCEPTED".equals(from)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION",
+                            "Cannot transition order from " + from + " to READY");
                 }
+                if (!isRestaurant && !isAdmin) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                            "Only restaurant owner or admin can mark order ready");
+                }
+                timestampColumn = "ready_at";
             }
             case "PICKED_UP" -> {
-                if (!"READY".equals(from) || (!isRider && !isAdmin)) {
-                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Invalid PICKED_UP transition");
+                if (!"READY".equals(from)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION",
+                            "Cannot transition order from " + from + " to PICKED_UP");
                 }
+                if (!isRider && !isAdmin) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                            "Only assigned rider or admin can pick up order");
+                }
+                timestampColumn = "picked_up_at";
             }
             case "DELIVERED" -> {
-                if (!"PICKED_UP".equals(from) || (!isRider && !isAdmin)) {
-                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION", "Invalid DELIVERED transition");
+                if (!"PICKED_UP".equals(from)) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION",
+                            "Cannot transition order from " + from + " to DELIVERED");
                 }
+                if (!isRider && !isAdmin) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                            "Only assigned rider or admin can deliver order");
+                }
+                timestampColumn = "delivered_at";
             }
-            default -> throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_STATUS", "Unsupported order status");
+            case "CANCELLED" -> {
+                boolean allowedState = "PLACED".equals(from)
+                        || "ACCEPTED".equals(from)
+                        || ("READY".equals(from) && isAdmin);
+                if (!allowedState) {
+                    throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION",
+                            "Cannot cancel order in status " + from);
+                }
+                boolean allowedActor = isAdmin
+                        || (isCustomer && "PLACED".equals(from))
+                        || (isRestaurant && ("PLACED".equals(from) || "ACCEPTED".equals(from)));
+                if (!allowedActor) {
+                    throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN",
+                            "Not allowed to cancel this order in status " + from);
+                }
+                timestampColumn = "cancelled_at";
+            }
+            default -> throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_STATUS",
+                    "Unsupported order status: " + targetStatus);
         }
 
-        jdbcClient.sql("""
+        int updated = jdbcClient.sql("""
             UPDATE orders
-            SET status = :status, updated_at = NOW()
-            WHERE id = :id
-            """)
+            SET status = :status, %s = NOW(), updated_at = NOW()
+            WHERE id = :id AND status = :fromStatus
+            """.formatted(timestampColumn))
                 .param("status", targetStatus)
                 .param("id", orderId)
+                .param("fromStatus", from)
                 .update();
+
+        if (updated == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "INVALID_TRANSITION",
+                    "Order status changed concurrently; please retry");
+        }
+
+        java.util.Map<String, Object> eventPayload = new java.util.LinkedHashMap<>();
+        eventPayload.put("from", from);
+        eventPayload.put("to", targetStatus);
+        eventPayload.put("actor_id", actorId.toString());
+        if (reason != null && !reason.isBlank()) {
+            eventPayload.put("reason", reason.trim());
+        }
 
         jdbcClient.sql("""
             INSERT INTO order_events (order_id, type, data)
@@ -376,10 +449,10 @@ public class OrdersService {
             """)
                 .param("orderId", orderId)
                 .param("type", "ORDER_" + targetStatus)
-                .param("payload", toJson(java.util.Map.of("from", from, "to", targetStatus)))
+                .param("payload", toJson(eventPayload))
                 .update();
 
-        if ("READY".equals(targetStatus)) {
+        if ("READY".equals(targetStatus) && current.riderId() == null) {
             jdbcClient.sql("""
                 INSERT INTO dispatch_jobs (order_id, status)
                 SELECT :orderId, 'QUEUED'
@@ -392,6 +465,45 @@ public class OrdersService {
                     .update();
         }
 
+        if ("DELIVERED".equals(targetStatus) && current.riderId() != null) {
+            jdbcClient.sql("""
+                UPDATE riders
+                SET active_load = GREATEST(active_load - 1, 0)
+                WHERE id = :riderId
+                """)
+                    .param("riderId", current.riderId())
+                    .update();
+        }
+
+        if ("CANCELLED".equals(targetStatus)) {
+            jdbcClient.sql("""
+                UPDATE offers
+                SET status = 'CANCELLED', responded_at = NOW()
+                WHERE order_id = :orderId AND status = 'PENDING'
+                """)
+                    .param("orderId", orderId)
+                    .update();
+
+            jdbcClient.sql("""
+                UPDATE dispatch_jobs
+                SET status = 'DONE'
+                WHERE order_id = :orderId AND status = 'QUEUED'
+                """)
+                    .param("orderId", orderId)
+                    .update();
+
+            if (current.riderId() != null) {
+                jdbcClient.sql("""
+                    UPDATE riders
+                    SET active_load = GREATEST(active_load - 1, 0)
+                    WHERE id = :riderId
+                    """)
+                        .param("riderId", current.riderId())
+                        .update();
+            }
+        }
+
+        trackingService.publishOrderUpdateAfterCommit(orderId);
         return fetchOrderById(orderId);
     }
 }
